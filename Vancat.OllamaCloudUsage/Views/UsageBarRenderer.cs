@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -39,6 +40,12 @@ namespace Vancat.OllamaCloudUsage.Views
 
         /// <summary>图表柱子的最大宽度（像素），避免分桶少时柱子过粗。</summary>
         public const double ChartBarMaxWidth = 24;
+
+        /// <summary>图表时间轴刻度标签的字号。</summary>
+        public const double ChartAxisFontSize = 9.5;
+
+        /// <summary>分桶跨度不超过该值时按小时桶显示，否则按每日桶显示。</summary>
+        private const long HourGranularityMs = 24L * 3600 * 1000;
 
         /// <summary>图表柱子的颜色（比用量条稍柔和的蓝）。</summary>
         private static readonly SolidColorBrush ChartBarBrush = Frozen("#FF4A7DE8");
@@ -369,12 +376,220 @@ namespace Vancat.OllamaCloudUsage.Views
                     Background = brush,
                     Margin = new Thickness(1, 0, 1, 0),
                     CornerRadius = new CornerRadius(1),
-                    ToolTip = Loc.T("Usage.Requests", count.ToString("N0")),
+                    ToolTip = BuildBucketToolTip(buckets[i], count),
                 };
 
                 Grid.SetColumn(bar, i);
                 host.Children.Add(bar);
             }
+        }
+
+        /// <summary>
+        /// 渲染图表时间轴刻度（绝对定位，按列中心与柱子对齐）。
+        ///
+        /// 小时桶显示「HH:mm」并抽样（最多约 6 个刻度）；
+        /// 每日桶显示「MM-dd」，列数不多时每列都标。
+        /// </summary>
+        /// <param name="host">承载刻度的 Canvas（宽度须与柱状图相同）。</param>
+        /// <param name="buckets">请求历史分桶。</param>
+        public static void RenderChartAxis(Canvas host, IList<UsageBucket> buckets)
+        {
+            host.Children.Clear();
+            host.SizeChanged -= OnAxisSizeChanged;
+
+            if (buckets == null || buckets.Count == 0)
+            {
+                host.Tag = null;
+                return;
+            }
+
+            var count = buckets.Count;
+            // 每日桶跨度正好 24 小时，必须用严格小于区分。
+            var hourly = BucketSpanMs(buckets[0]) < HourGranularityMs;
+
+            // 文字宽约 28px：小时桶抽稀到约 6 个刻度；每日桶列数不多时每列都标。
+            var step = hourly
+                ? Math.Max(1, (int)Math.Ceiling(count / 6.0))
+                : (count <= 12 ? 1 : Math.Max(1, (int)Math.Ceiling(count / 6.0)));
+
+            var items = new List<AxisItem>();
+            for (var i = 0; i < count; i++)
+            {
+                if (i % step != 0)
+                {
+                    continue;
+                }
+
+                var text = hourly ? FormatHourLabel(buckets[i]) : FormatDayLabel(buckets[i]);
+                if (string.IsNullOrEmpty(text))
+                {
+                    continue;
+                }
+
+                var label = new TextBlock
+                {
+                    Text = text,
+                    FontSize = ChartAxisFontSize,
+                    Foreground = MutedBrush,
+                };
+
+                host.Children.Add(label);
+                items.Add(new AxisItem { Index = i, Label = label });
+            }
+
+            host.Tag = new AxisState { Count = count, Items = items };
+            host.SizeChanged += OnAxisSizeChanged;
+
+            ArrangeAxis(host);
+        }
+
+        private static void OnAxisSizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (sender is Canvas canvas)
+            {
+                ArrangeAxis(canvas);
+            }
+        }
+
+        /// <summary>按 Canvas 当前宽度把刻度标签居中放到对应列，并夹在边界内。</summary>
+        private static void ArrangeAxis(Canvas canvas)
+        {
+            if (!(canvas.Tag is AxisState state) || state.Count <= 0 || state.Items.Count == 0)
+            {
+                return;
+            }
+
+            var width = canvas.ActualWidth;
+            if (width <= 0)
+            {
+                return;
+            }
+
+            var columnWidth = width / state.Count;
+            foreach (var item in state.Items)
+            {
+                item.Label.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                var labelWidth = item.Label.DesiredSize.Width;
+                var left = (item.Index + 0.5) * columnWidth - labelWidth / 2;
+                left = Math.Max(0, Math.Min(width - labelWidth, left));
+                Canvas.SetLeft(item.Label, left);
+                Canvas.SetTop(item.Label, 0);
+            }
+        }
+
+        /// <summary>时间轴刻度条目（分桶索引 + 文本块）。</summary>
+        private sealed class AxisItem
+        {
+            public int Index;
+            public TextBlock Label;
+        }
+
+        /// <summary>时间轴的布局状态（分桶数 + 刻度条目）。</summary>
+        private sealed class AxisState
+        {
+            public int Count;
+            public List<AxisItem> Items;
+        }
+
+        /// <summary>分桶的跨度（毫秒）；时间解析失败时返回 0。</summary>
+        private static long BucketSpanMs(UsageBucket bucket)
+        {
+            var from = ResetTime.ParseTimestampMs(bucket.From);
+            var until = ResetTime.ParseTimestampMs(bucket.Until);
+            return from > 0 && until > from ? until - from : 0;
+        }
+
+        /// <summary>把 ISO 时间串解析为本地时间；解析失败返回 null。</summary>
+        private static DateTimeOffset? ParseLocal(string iso)
+        {
+            var ms = ResetTime.ParseTimestampMs(iso);
+            return ms > 0 ? (DateTimeOffset?)DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime() : null;
+        }
+
+        /// <summary>小时桶刻度：本地时间「HH:mm」。</summary>
+        private static string FormatHourLabel(UsageBucket bucket)
+        {
+            var local = ParseLocal(bucket.From);
+            return local.HasValue
+                ? local.Value.ToString("HH:mm", CultureInfo.InvariantCulture)
+                : string.Empty;
+        }
+
+        /// <summary>
+        /// 每日桶刻度：「MM-dd」。
+        ///
+        /// 直接取 ISO 串的日期部分（而非转本地时间）：每日桶以 UTC 零点为界，
+        /// 转成本地时间会整体前移一天（UTC+8 下 00:00Z = 08:00）。
+        /// </summary>
+        private static string FormatDayLabel(UsageBucket bucket)
+        {
+            var from = bucket.From ?? string.Empty;
+            if (from.Length >= 10 && from[4] == '-' && from[7] == '-')
+            {
+                return from.Substring(5, 5);
+            }
+
+            var local = ParseLocal(from);
+            return local.HasValue
+                ? local.Value.ToUniversalTime().ToString("MM-dd", CultureInfo.InvariantCulture)
+                : string.Empty;
+        }
+
+        /// <summary>每日桶的完整日期（「yyyy-MM-dd」，同样取 ISO 串日期部分）。</summary>
+        private static string FormatDayFull(UsageBucket bucket)
+        {
+            var from = bucket.From ?? string.Empty;
+            if (from.Length >= 10 && from[4] == '-' && from[7] == '-')
+            {
+                return from.Substring(0, 10);
+            }
+
+            var local = ParseLocal(from);
+            return local.HasValue
+                ? local.Value.ToUniversalTime().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                : string.Empty;
+        }
+
+        /// <summary>柱子提示：时间 + 请求数（多行显示）。</summary>
+        private static string BuildBucketToolTip(UsageBucket bucket, long count)
+        {
+            var requests = Loc.T("Usage.Requests", count.ToString("N0"));
+            var hourly = BucketSpanMs(bucket) < HourGranularityMs;
+
+            string timeText;
+            if (hourly)
+            {
+                var from = ParseLocal(bucket.From);
+                if (!from.HasValue)
+                {
+                    return requests;
+                }
+
+                var start = from.Value.ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
+                var until = ParseLocal(bucket.Until);
+                if (!until.HasValue)
+                {
+                    timeText = start;
+                }
+                else
+                {
+                    // 跨天时结束时间补上日期，避免歧义。
+                    var end = until.Value.Date == from.Value.Date
+                        ? until.Value.ToString("HH:mm", CultureInfo.InvariantCulture)
+                        : until.Value.ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
+                    timeText = start + "–" + end;
+                }
+            }
+            else
+            {
+                timeText = FormatDayFull(bucket);
+                if (string.IsNullOrEmpty(timeText))
+                {
+                    return requests;
+                }
+            }
+
+            return timeText + "\n" + requests;
         }
 
         /// <summary>

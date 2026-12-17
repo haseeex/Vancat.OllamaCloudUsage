@@ -147,8 +147,8 @@ namespace Vancat.OllamaCloudUsage.ToolWindows
 
                 // 请求历史图表
                 ChartPanel.Visibility = Visibility.Visible;
-                RenderChart(Chart24hHost, Chart24hMeta, usage.Hourly);
-                RenderChart(Chart7dHost, Chart7dMeta, usage.Daily);
+                RenderChart(Chart24hHost, Chart24hAxis, Chart24hMeta, usage.Hourly);
+                RenderChart(Chart7dHost, Chart7dAxis, Chart7dMeta, usage.Daily);
 
                 UpdateCountdowns();
             }
@@ -230,8 +230,8 @@ namespace Vancat.OllamaCloudUsage.ToolWindows
             UsageBarRenderer.RenderModelList(modelHost, summary, fontSize: 11);
         }
 
-        /// <summary>渲染请求历史柱状图（矩形绘制，底部严格对齐）与总量/峰值。</summary>
-        private static void RenderChart(Grid host, TextBlock meta, UsageResponse response)
+        /// <summary>渲染请求历史柱状图（矩形绘制，底部严格对齐）、时间轴刻度与总量/峰值。</summary>
+        private static void RenderChart(Grid host, Canvas axis, TextBlock meta, UsageResponse response)
         {
             var buckets = response.Buckets;
             var total = response.Totals.RequestCount;
@@ -245,6 +245,7 @@ namespace Vancat.OllamaCloudUsage.ToolWindows
             }
 
             UsageBarRenderer.RenderChart(host, buckets);
+            UsageBarRenderer.RenderChartAxis(axis, buckets);
             meta.Text = Loc.T("Usage.Requests", total.ToString("N0")) + "　·　" + Loc.T("Usage.Peak", peak.ToString("N0"));
         }
 

@@ -436,11 +436,16 @@ namespace Vancat.OllamaCloudUsage.Views
             var chartBorder = new Border
             {
                 Height = UsageBarRenderer.ChartHeight,
-                Margin = new Thickness(0, 0, 0, 3),
+                Margin = new Thickness(0, 0, 0, 2),
                 Child = chartHost,
             };
             UsageBarRenderer.RenderChart(chartHost, buckets);
             HoverContent.Children.Add(chartBorder);
+
+            // 时间轴刻度（与柱子同列对齐）。
+            var axisHost = new Canvas { Height = 14, Margin = new Thickness(0, 0, 0, 3) };
+            UsageBarRenderer.RenderChartAxis(axisHost, buckets);
+            HoverContent.Children.Add(axisHost);
 
             HoverContent.Children.Add(new TextBlock
             {
